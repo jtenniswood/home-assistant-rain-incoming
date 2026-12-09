@@ -571,16 +571,19 @@ class _ViewportParams:
     """Pre-computed viewport geometry shared across frames."""
 
     __slots__ = (
-        "map_zoom", "centre_px", "centre_py", "half_size",
+        "map_zoom", "centre_px", "centre_py", "half_size", "exact_extent",
         "tile_x_min", "tile_x_max", "tile_y_min", "tile_y_max",
         "radar_vp_left", "radar_vp_right", "radar_vp_top", "radar_vp_bottom",
         "radar_tx_min", "radar_tx_max", "radar_ty_min", "radar_ty_max",
     )
 
-    def __init__(self, lat: float, lon: float, radius_km: int, output_size: int) -> None:
+    def __init__(
+        self, lat: float, lon: float, radius_km: int, output_size: int, *, exact_extent: bool = False
+    ) -> None:
         self.map_zoom = calculate_map_zoom(lat, radius_km, output_size)
         self.centre_px, self.centre_py = _lat_lon_to_pixel(lat, lon, self.map_zoom)
-        self.half_size = output_size / 2
+        self.exact_extent = exact_extent
+        self.half_size = radius_km / km_per_pixel(lat, self.map_zoom) if exact_extent else output_size / 2
 
         self.tile_x_min = int((self.centre_px - self.half_size) // 256)
         self.tile_x_max = int((self.centre_px + self.half_size) // 256)
@@ -650,8 +653,18 @@ async def _fetch_map_crop(
         if tile is not None:
             map_canvas.paste(tile, ((tx - vp.tile_x_min) * 256, (ty - vp.tile_y_min) * 256))
 
-    crop_x = int(vp.centre_px - vp.half_size - vp.tile_x_min * 256)
-    crop_y = int(vp.centre_py - vp.half_size - vp.tile_y_min * 256)
+    left = vp.centre_px - vp.half_size - vp.tile_x_min * 256
+    top = vp.centre_py - vp.half_size - vp.tile_y_min * 256
+    if vp.exact_extent:
+        # A nearest integer tile zoom generally gives a different radius at
+        # output_size pixels. Resample the actual geographic crop so external
+        # overlays can use radius_km as the distance from centre to image edge.
+        return map_canvas.transform(
+            (output_size, output_size), Image.Transform.EXTENT,
+            (left, top, left + 2 * vp.half_size, top + 2 * vp.half_size),
+            resample=Image.Resampling.BICUBIC,
+        )
+    crop_x, crop_y = int(left), int(top)
     return map_canvas.crop((crop_x, crop_y, crop_x + output_size, crop_y + output_size))
 
 
@@ -796,6 +809,8 @@ async def fetch_map_crop(
     output_size: int = 640,
     map_style: MapStyle | str = MapStyle.VOYAGER,
     carto_api_key: str = "",
+    *,
+    exact_extent: bool = False,
 ) -> Image.Image:
     """Fetch map tiles for a location and radius. Returns a cropped PIL image.
 
@@ -804,7 +819,7 @@ async def fetch_map_crop(
     string equivalent (e.g. "osm_dark") to change the map style.
     """
     style_def = get_style(map_style, carto_api_key=carto_api_key)
-    vp = _ViewportParams(lat, lon, radius_km, output_size)
+    vp = _ViewportParams(lat, lon, radius_km, output_size, exact_extent=exact_extent)
     return await _fetch_map_crop(session, vp, output_size, style_def)
 
 
