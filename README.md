@@ -345,3 +345,8 @@ These attributions are also displayed on every radar image rendered by the integ
 ## License
 
 [MIT](LICENSE)
+
+
+### Basemap image
+
+Rain Incoming exposes a **Basemap 25 km** image centred on Home Assistant’s home zone. It uses the integration’s configured map style, preserves the provider credit, and shows the map without the rain overlay. Fetching the image the first time generates a cached 50 × 50 km map for use as a background by displays such as EspControl.

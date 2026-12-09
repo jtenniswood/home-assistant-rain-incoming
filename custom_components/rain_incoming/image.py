@@ -21,7 +21,8 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from .const import CONF_CARTO_API_KEY, CONF_LOCATION_NAME, DOMAIN, RADAR_GIF_FRAME_DURATION_MS, RADAR_RADII_KM
 from .coordinator import RainDetectorCoordinator
 from .entity_helpers import device_info_from_entry
-from .radar.composite import render_animated_composite
+from .radar.composite import fetch_map_crop, render_animated_composite
+from .radar.map_styles import get_style
 
 # Per-render timeout: set below HA image_proxy's ~60s default so a slow render
 # falls back gracefully to the placeholder instead of letting image_proxy time out
@@ -61,10 +62,69 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     coordinator: RainDetectorCoordinator = hass.data[DOMAIN][entry.entry_id]
-    async_add_entities([
+    entities: list[ImageEntity] = [
         RadarImageEntity(coordinator, entry, radius_km)
         for radius_km in RADAR_RADII_KM
-    ])
+    ]
+    entities.append(BasemapImageEntity(coordinator, entry))
+    async_add_entities(entities)
+
+
+class BasemapImageEntity(ImageEntity):
+    """A north-up, 25 km radius map for an external overlay."""
+
+    _attr_has_entity_name = True
+    _attr_name = "Basemap 25 km"
+    _attr_content_type = "image/png"
+
+    def __init__(self, coordinator: RainDetectorCoordinator, entry: ConfigEntry) -> None:
+        super().__init__(coordinator.hass)
+        self._entry = entry
+        self._coordinator = coordinator
+        self._attr_unique_id = f"{entry.entry_id}_basemap_25km"
+        self._attr_image_last_updated = datetime.now(timezone.utc)
+        self._cached_image: bytes | None = None
+        self._lock = asyncio.Lock()
+
+    @property
+    def device_info(self) -> DeviceInfo:
+        return device_info_from_entry(self._entry)
+
+    async def async_image(self) -> bytes | None:
+        async with self._lock:
+            if self._cached_image is not None:
+                return self._cached_image
+            home = self.hass.states.get("zone.home")
+            latitude = home.attributes.get(CONF_LATITUDE, self.hass.config.latitude) if home else self.hass.config.latitude
+            longitude = home.attributes.get(CONF_LONGITUDE, self.hass.config.longitude) if home else self.hass.config.longitude
+            style = self._coordinator.map_style
+            key = self._entry.data.get(CONF_CARTO_API_KEY, "")
+            try:
+                async with asyncio.timeout(25):
+                    image = await fetch_map_crop(
+                        async_get_clientsession(self.hass), latitude, longitude, 25, 640,
+                        map_style=style, carto_api_key=key,
+                    )
+                    credit = get_style(style, carto_api_key=key).attribution
+                    self._cached_image = await self.hass.async_add_executor_job(
+                        _encode_basemap, image, credit
+                    )
+            except (TimeoutError, OSError, ValueError):
+                _LOGGER.warning("Could not render the 25 km basemap", exc_info=True)
+            return self._cached_image
+
+
+def _encode_basemap(image: Image.Image, credit: str) -> bytes:
+    image = image.convert("RGB")
+    draw = ImageDraw.Draw(image)
+    font = ImageFont.load_default(size=14)
+    x1, y1, x2, y2 = font.getbbox(credit)
+    x, y = image.width - (x2 - x1) - 8, image.height - (y2 - y1) - 8
+    draw.rectangle((max(0, x - 4), y - 4, image.width, image.height), fill=(24, 24, 24))
+    draw.text((max(4, x) - x1, y - y1), credit, font=font, fill="white")
+    output = BytesIO()
+    image.save(output, format="PNG")
+    return output.getvalue()
 
 
 class RadarImageEntity(CoordinatorEntity[RainDetectorCoordinator], ImageEntity):
