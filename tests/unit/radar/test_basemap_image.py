@@ -12,10 +12,12 @@ from custom_components.rain_incoming.image import BasemapImageEntity
 async def test_basemap_uses_home_zone_and_caches_the_provider_image(hass):
     hass.states.async_set("zone.home", "zoning", {"latitude": 51.5, "longitude": 0.1})
     entry = SimpleNamespace(entry_id="test-basemap", data={})
-    coordinator = SimpleNamespace(hass=hass, map_style="osm_standard")
+    coordinator = SimpleNamespace(hass=hass)
     entity = BasemapImageEntity(coordinator, entry)
     entity.hass = hass
-    fetch = AsyncMock(return_value=Image.new("RGBA", (640, 640), "white"))
+    tile = Image.new("RGBA", (640, 640), "white")
+    tile.putpixel((20, 20), (0, 0, 0, 255))
+    fetch = AsyncMock(return_value=tile)
 
     with patch("custom_components.rain_incoming.image.fetch_map_crop", fetch):
         first = await entity.async_image()
@@ -28,5 +30,6 @@ async def test_basemap_uses_home_zone_and_caches_the_provider_image(hass):
     with Image.open(BytesIO(first)) as decoded:
         assert decoded.format == "PNG"
         assert decoded.size == (640, 640)
-        assert decoded.getpixel((0, 0)) == (255, 255, 255)
+        assert decoded.getpixel((0, 0)) == (36, 36, 36)
+        assert decoded.getpixel((20, 20)) == (178, 178, 178)
         assert decoded.getpixel((638, 638)) == (24, 24, 24)

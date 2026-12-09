@@ -349,4 +349,4 @@ These attributions are also displayed on every radar image rendered by the integ
 
 ### Basemap image
 
-Rain Incoming exposes a **Basemap 25 km** image centred on Home Assistant’s home zone. It uses the integration’s configured map style, preserves the provider credit, and shows the map without the rain overlay. Fetching the image the first time generates a cached 50 × 50 km map for use as a background by displays such as EspControl.
+Rain Incoming exposes a **OpenStreetMap Basemap 25 km** image centred on Home Assistant’s home zone. It uses the same OpenStreetMap tiles and dark styling as the FlightRadar24 dashboard card, with the map credit visible. Fetching the image the first time generates a cached 50 × 50 km map for use as a background by displays such as EspControl.

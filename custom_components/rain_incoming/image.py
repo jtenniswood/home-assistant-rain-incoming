@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from math import cos, radians, sin
 from datetime import datetime, timezone
 from io import BytesIO
 
+import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 from homeassistant.components.image import ImageEntity
@@ -22,7 +24,7 @@ from .const import CONF_CARTO_API_KEY, CONF_LOCATION_NAME, DOMAIN, RADAR_GIF_FRA
 from .coordinator import RainDetectorCoordinator
 from .entity_helpers import device_info_from_entry
 from .radar.composite import fetch_map_crop, render_animated_composite
-from .radar.map_styles import get_style
+from .radar.map_styles import MapStyle, get_style
 
 # Per-render timeout: set below HA image_proxy's ~60s default so a slow render
 # falls back gracefully to the placeholder instead of letting image_proxy time out
@@ -74,13 +76,12 @@ class BasemapImageEntity(ImageEntity):
     """A north-up, 25 km radius map for an external overlay."""
 
     _attr_has_entity_name = True
-    _attr_name = "Basemap 25 km"
+    _attr_name = "OpenStreetMap Basemap 25 km"
     _attr_content_type = "image/png"
 
     def __init__(self, coordinator: RainDetectorCoordinator, entry: ConfigEntry) -> None:
         super().__init__(coordinator.hass)
         self._entry = entry
-        self._coordinator = coordinator
         self._attr_unique_id = f"{entry.entry_id}_basemap_25km"
         self._attr_image_last_updated = datetime.now(timezone.utc)
         self._cached_image: bytes | None = None
@@ -97,15 +98,14 @@ class BasemapImageEntity(ImageEntity):
             home = self.hass.states.get("zone.home")
             latitude = home.attributes.get(CONF_LATITUDE, self.hass.config.latitude) if home else self.hass.config.latitude
             longitude = home.attributes.get(CONF_LONGITUDE, self.hass.config.longitude) if home else self.hass.config.longitude
-            style = self._coordinator.map_style
-            key = self._entry.data.get(CONF_CARTO_API_KEY, "")
+            style = MapStyle.OSM_STANDARD
             try:
                 async with asyncio.timeout(25):
                     image = await fetch_map_crop(
                         async_get_clientsession(self.hass), latitude, longitude, 25, 640,
-                        map_style=style, carto_api_key=key,
+                        map_style=style,
                     )
-                    credit = get_style(style, carto_api_key=key).attribution
+                    credit = get_style(style).attribution
                     self._cached_image = await self.hass.async_add_executor_job(
                         _encode_basemap, image, credit
                     )
@@ -115,7 +115,17 @@ class BasemapImageEntity(ImageEntity):
 
 
 def _encode_basemap(image: Image.Image, credit: str) -> bytes:
-    image = image.convert("RGB")
+    # Match the FlightRadar24 dashboard's OpenStreetMap dark tile filter.
+    pixels = np.asarray(image.convert("RGB"), dtype=np.float32) / 255.0
+    pixels = np.clip((1.0 - pixels * 0.6 - 0.5) * 3 + 0.5, 0, 1)
+    angle = radians(200)
+    luminance = np.array([[0.213, 0.715, 0.072]], dtype=np.float32)
+    rotation = luminance + cos(angle) * (np.eye(3, dtype=np.float32) - luminance) + sin(angle) * np.array([
+        [-0.213, -0.715, 0.928], [0.143, 0.140, -0.283], [-0.787, 0.715, 0.072],
+    ], dtype=np.float32)
+    pixels = np.clip(pixels @ rotation.T, 0, 1)
+    pixels = 0.3 * pixels + 0.7 * (pixels @ luminance.T)
+    image = Image.fromarray(np.rint(pixels * 0.7 * 255).astype(np.uint8))
     draw = ImageDraw.Draw(image)
     font = ImageFont.load_default(size=14)
     x1, y1, x2, y2 = font.getbbox(credit)
