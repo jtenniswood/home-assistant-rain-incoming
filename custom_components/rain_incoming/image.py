@@ -103,7 +103,7 @@ class BasemapImageEntity(ImageEntity):
                 async with asyncio.timeout(25):
                     image = await fetch_map_crop(
                         async_get_clientsession(self.hass), latitude, longitude, 25, 640,
-                        map_style=style,
+                        map_style=style, exact_extent=True,
                     )
                     credit = get_style(style).attribution
                     self._cached_image = await self.hass.async_add_executor_job(
